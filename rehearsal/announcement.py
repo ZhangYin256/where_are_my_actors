@@ -288,9 +288,8 @@ def parse_announcement(
                 current_content_from_field = True
             elif key == "location":
                 current.location = value
-            elif key == "remark":
-                if value:
-                    current_remark_lines.append(value)
+            elif key == "remark" and value:
+                current_remark_lines.append(value)
             index += 1
             continue
 

@@ -1439,7 +1439,7 @@ def _row_to_rehearsal(row: sqlite3.Row) -> Rehearsal:
         location=row["location"],
         start_at=parse_iso(row["start_at"]),
         end_at=parse_iso(row["end_at"]),
-        open_end=_as_bool(row["open_end"]) if "open_end" in row.keys() else False,
+        open_end=_as_bool(row["open_end"]),
         content=_loads(row["content"], []),
         remark=row["remark"],
         title=row["title"],
