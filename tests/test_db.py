@@ -22,11 +22,15 @@ def test_wal_mode_and_schema(tmp_path):
     database, repo = make_db(tmp_path)
     mode = database.conn.execute("PRAGMA journal_mode").fetchone()[0]
     assert mode.lower() == "wal"
-    assert database.conn.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert database.conn.execute("PRAGMA user_version").fetchone()[0] == 3
     columns = {
         row["name"] for row in database.conn.execute("PRAGMA table_info(troupe)")
     }
     assert "publish_confirm_when_clean" in columns
+    rehearsal_columns = {
+        row["name"] for row in database.conn.execute("PRAGMA table_info(rehearsal)")
+    }
+    assert "open_end" in rehearsal_columns
 
 
 def test_publish_confirm_defaults_to_false(tmp_path):
@@ -37,7 +41,7 @@ def test_publish_confirm_defaults_to_false(tmp_path):
     assert updated.publish_confirm_when_clean is True
 
 
-def test_migration_v1_to_v2(tmp_path):
+def test_migration_v1_to_v3(tmp_path):
     path = tmp_path / "old.db"
     database = Database(str(path))
     database.conn.execute("ALTER TABLE troupe DROP COLUMN publish_confirm_when_clean")
@@ -50,9 +54,50 @@ def test_migration_v1_to_v2(tmp_path):
             row["name"] for row in migrated.conn.execute("PRAGMA table_info(troupe)")
         }
         assert "publish_confirm_when_clean" in columns
-        assert migrated.conn.execute("PRAGMA user_version").fetchone()[0] == 2
+        rehearsal_columns = {
+            row["name"] for row in migrated.conn.execute("PRAGMA table_info(rehearsal)")
+        }
+        assert "open_end" in rehearsal_columns
+        assert migrated.conn.execute("PRAGMA user_version").fetchone()[0] == 3
     finally:
         migrated.close()
+
+
+def test_migration_v2_to_v3(tmp_path):
+    path = tmp_path / "v2.db"
+    database = Database(str(path))
+    database.conn.execute("ALTER TABLE rehearsal DROP COLUMN open_end")
+    database.conn.execute("PRAGMA user_version=2")
+    database.close()
+
+    migrated = Database(str(path))
+    try:
+        rehearsal_columns = {
+            row["name"] for row in migrated.conn.execute("PRAGMA table_info(rehearsal)")
+        }
+        assert "open_end" in rehearsal_columns
+        assert migrated.conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    finally:
+        migrated.close()
+
+
+def test_open_end_round_trip(tmp_path):
+    database, repo = make_db(tmp_path)
+    troupe = repo.create_troupe("A", "100001", now=NOW)
+    draft = RehearsalDraft(
+        start_at=NOW,
+        end_at=NOW,
+        open_end=True,
+        participants=[Participant.from_qq("10001", "张三")],
+    )
+    rehearsal = repo.create_rehearsal(troupe.id, draft, created_by="10001", now=NOW)
+    assert rehearsal.open_end is True
+    rehearsal.open_end = True
+    draft2 = RehearsalDraft(start_at=NOW, end_at=NOW, open_end=False)
+    repo.update_rehearsal(rehearsal.id, draft2, updated_by="10001", now=NOW)
+    updated = repo.get_rehearsal(troupe.id, 1)
+    assert updated is not None
+    assert updated.open_end is False
 
 
 def test_troupe_group_unique(tmp_path):

@@ -41,6 +41,7 @@ uv run ruff check rehearsal plugins tests bot.py
 ```text
 rehearsal/                 核心库（不依赖 NoneBot）
 ├── timeparse.py           中文时间解析
+├── announcement.py        群公告解析
 ├── fields.py              字段 / 人员 / 提醒解析
 ├── render.py              消息渲染
 ├── db.py                  schema + Repository
@@ -53,7 +54,7 @@ rehearsal/                 核心库（不依赖 NoneBot）
 └── simulator.py           离线模拟器
 
 plugins/rehearsal_bot/     NoneBot2 适配层（事件 → 核心 → 发送）
-tests/                     pytest（209 个）
+tests/                     pytest（227 个）
 scripts/                   备份 / 健康检查 / 演示生成
 docs/                      文档
 ```
@@ -118,7 +119,8 @@ async def test_example(app):
 
 | 文件 | 覆盖 |
 |---|---|
-| `test_timeparse.py` | 时间解析与格式化（35 例） |
+| `test_timeparse.py` | 时间解析与格式化（42 例） |
+| `test_announcement.py` | 群公告解析、带空格昵称（如 `张三 湖区`）、直接发布汇总、预览确认、部分发布、重复跳过 |
 | `test_fields.py` | 字段、人员、标签、提醒、范围 |
 | `test_publish.py` | 发布自动发送 / 预览确认、空值、@all、私聊发布 |
 | `test_lifecycle.py` | 修改、重发、取消、删除、彻底删除 |
@@ -131,7 +133,7 @@ async def test_example(app):
 | `test_message.py` | 长消息拆分、OneBot 转换 |
 | `test_simulator.py` | 模拟器端到端 |
 | `test_worker.py` | 提醒循环、心跳、异常恢复 |
-| `test_db.py` | WAL、备份、编号、唯一约束 |
+| `test_db.py` | WAL、备份、编号、唯一约束、schema v1/v2 → v3 迁移、`open_end` 读写 |
 
 ---
 
@@ -188,7 +190,8 @@ async def test_stats(app):
 2. 在 `_YMD_RE` / `_MD_RE` / `_WEEK_RE` / `_REL_RE` / `_RANGE_RE` 增加匹配；
 3. 在 `parse_time()` 的日期 / 小时解析中处理；
 4. 所有自动调整写入 `notes`，不要静默改变；
-5. 在 `tests/test_timeparse.py` 增加正例、反例与跨周 / 跨年 / 跨天用例。
+5. 只有开始时间（无范围）时设置 `ParsedTime.open_end=True`，展示为 `X 起`；
+6. 在 `tests/test_timeparse.py` 增加正例、反例与跨周 / 跨年 / 跨天用例。
 
 设计约束：
 
@@ -202,7 +205,7 @@ async def test_stats(app):
 
 ## 6. 数据库变更
 
-当前 `SCHEMA_VERSION = 2`，`db.py` 的 `_create_schema` 使用 `CREATE TABLE IF NOT EXISTS`，并按 `PRAGMA user_version` 执行增量迁移。v2 为 `troupe` 增加了 `publish_confirm_when_clean` 列，可作为新增字段迁移的示例。
+当前 `SCHEMA_VERSION = 3`，`db.py` 的 `_create_schema` 使用 `CREATE TABLE IF NOT EXISTS`，并按 `PRAGMA user_version` 执行增量迁移。v2 为 `troupe` 增加了 `publish_confirm_when_clean` 列；v3 为 `rehearsal` 增加了 `open_end` 列，可作为新增字段迁移的示例。
 
 新增字段 / 表时：
 

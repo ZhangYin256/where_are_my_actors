@@ -274,6 +274,7 @@ class Rehearsal:
     location: str
     start_at: datetime
     end_at: datetime
+    open_end: bool = False
     content: list[str] = field(default_factory=list)
     remark: str = ""
     title: str = "#排练通知"
@@ -308,6 +309,7 @@ class RehearsalDraft:
 
     start_at: datetime
     end_at: datetime
+    open_end: bool = False
     location: str = ""
     content: list[str] = field(default_factory=list)
     remark: str = ""

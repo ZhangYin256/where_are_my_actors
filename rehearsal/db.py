@@ -33,7 +33,7 @@ from .models import (
 )
 from .timeutil import iso, now_utc, parse_iso
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -113,6 +113,7 @@ CREATE TABLE IF NOT EXISTS rehearsal (
     location         TEXT NOT NULL DEFAULT '',
     start_at         TEXT NOT NULL,
     end_at           TEXT NOT NULL,
+    open_end         INTEGER NOT NULL DEFAULT 0,
     content          TEXT NOT NULL DEFAULT '[]',
     remark           TEXT NOT NULL DEFAULT '',
     raw_text         TEXT NOT NULL DEFAULT '',
@@ -195,6 +196,7 @@ PENDING_PREFIX = {
     "publish": "P",
     "modify": "M",
     "republish": "R",
+    "announcement": "A",
 }
 
 
@@ -254,6 +256,15 @@ class Database:
                 self.conn.execute(
                     "ALTER TABLE troupe ADD COLUMN "
                     "publish_confirm_when_clean INTEGER NOT NULL DEFAULT 0"
+                )
+        if from_version < 3:
+            columns = {
+                row["name"] for row in self.conn.execute("PRAGMA table_info(rehearsal)")
+            }
+            if "open_end" not in columns:
+                self.conn.execute(
+                    "ALTER TABLE rehearsal ADD COLUMN "
+                    "open_end INTEGER NOT NULL DEFAULT 0"
                 )
         self.conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
@@ -781,10 +792,10 @@ class Repository:
             cursor = conn.execute(
                 """
                 INSERT INTO rehearsal (
-                    troupe_id, seq, title, location, start_at, end_at, content, remark,
+                    troupe_id, seq, title, location, start_at, end_at, open_end, content, remark,
                     raw_text, participant_mode, notify_all, remind_minutes, status,
                     created_by, updated_by, created_at, published_at
-                ) VALUES (?, ?, '#排练通知', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, '#排练通知', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     int(troupe_id),
@@ -792,6 +803,7 @@ class Repository:
                     draft.location,
                     iso(draft.start_at),
                     iso(draft.end_at),
+                    int(draft.open_end),
                     json.dumps(draft.content, ensure_ascii=False),
                     draft.remark,
                     draft.raw_text,
@@ -866,7 +878,7 @@ class Repository:
             conn.execute(
                 """
                 UPDATE rehearsal SET
-                    location = ?, start_at = ?, end_at = ?, content = ?, remark = ?,
+                    location = ?, start_at = ?, end_at = ?, open_end = ?, content = ?, remark = ?,
                     participant_mode = ?, notify_all = ?, remind_minutes = ?,
                     updated_by = ?
                 WHERE id = ?
@@ -875,6 +887,7 @@ class Repository:
                     draft.location,
                     iso(draft.start_at),
                     iso(draft.end_at),
+                    int(draft.open_end),
                     json.dumps(draft.content, ensure_ascii=False),
                     draft.remark,
                     draft.participant_mode,
@@ -1426,6 +1439,7 @@ def _row_to_rehearsal(row: sqlite3.Row) -> Rehearsal:
         location=row["location"],
         start_at=parse_iso(row["start_at"]),
         end_at=parse_iso(row["end_at"]),
+        open_end=_as_bool(row["open_end"]) if "open_end" in row.keys() else False,
         content=_loads(row["content"], []),
         remark=row["remark"],
         title=row["title"],

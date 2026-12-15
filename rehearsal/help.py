@@ -5,6 +5,8 @@ from __future__ import annotations
 HELP_TOPICS = {
     "发布排练": "publish",
     "发布": "publish",
+    "解析公告": "announcement",
+    "公告": "announcement",
     "查询排练": "query",
     "查询": "query",
     "提醒配置": "remind",
@@ -44,6 +46,9 @@ def overview(
     lines.append("备注=自愿参加")
     lines.append(f"→ 无风险直接发送；出现预览时执行 {prefix}确认发布 P001")
     lines.append("")
+    lines.append(f"{prefix}解析公告              解析当前群公告；无问题直接创建排练")
+    lines.append(f"{prefix}解析公告 公告文本       解析粘贴的公告文本")
+    lines.append("")
     lines.append("二、查询（所有成员）")
     lines.append(f"{prefix}排练列表        查看本剧组未来排练")
     lines.append(f"{prefix}排练列表 本周   查看本周排练")
@@ -75,6 +80,7 @@ def topic(name: str, prefix: str) -> str | None:
         return None
     topics = {
         "publish": _publish(prefix),
+        "announcement": _announcement(prefix),
         "query": _query(prefix),
         "remind": _remind(prefix),
         "modify": _modify(prefix),
@@ -104,6 +110,23 @@ def _publish(prefix: str) -> str:
 地点、内容、备注可填「暂无」。
 时间支持：周五7~10 / 周一晚8:30~10:00 / 明天下午2点~4点 / 10.21 19:30-21:00
 只有导演、副导演、管理员可以发布；发布前必须预览确认。"""
+
+
+def _announcement(prefix: str) -> str:
+    return f"""【帮助】解析公告
+{prefix}解析公告
+{prefix}解析公告 公告文本
+
+解析当前群公告（或命令后面的公告文本），拆成多条排练：
+- 无解析问题时直接创建排练，仅发送一条汇总消息，不逐条发送正式通知；
+- 有解析问题时生成预览，按提示确认：
+  {prefix}确认公告 A001
+  {prefix}确认公告 A001 1,3
+  {prefix}取消公告 A001
+- 只有开始时间、没有结束时间的写法会显示为“19:00 起”；
+- 粘贴文本时可以直接换行写完整公告。
+
+读取当前群公告需要 NapCat 支持群公告接口；读取失败时请把公告文本跟在命令后。"""
 
 
 def _query(prefix: str) -> str:

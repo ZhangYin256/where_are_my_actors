@@ -2,6 +2,8 @@
 
 支持：今天 / 明天 / 后天 / 周几 / 星期几 / 礼拜几 / 10.21 / 10月21日 /
 晚上8:30~10:00 / 下午2点~4点 / 7~10 / 19:30-21:00 等写法。
+也支持只有开始时间的写法（如 ``晚上七点过``、``12点钟``、``7点起``），
+此时 ``open_end=True``，展示为 ``19:00 起``。
 
 解析结果始终是带时区的完整时间，并附带自动顺延、跨天等提示，
 由上层在预览中明确展示。
@@ -79,6 +81,37 @@ class ParsedTime:
     notes: list[str] = field(default_factory=list)
     cross_midnight: bool = False
     default_duration: bool = False
+    open_end: bool = False
+
+
+_CN_DIGITS = {
+    "零": 0,
+    "一": 1,
+    "二": 2,
+    "两": 2,
+    "三": 3,
+    "四": 4,
+    "五": 5,
+    "六": 6,
+    "七": 7,
+    "八": 8,
+    "九": 9,
+}
+
+_CN_HOUR_RE = re.compile(r"([零一二两三四五六七八九十]{1,3})(?=\s*[点时時])")
+
+
+def _cn_number(text: str) -> int:
+    """把 0-29 的中文数字转为阿拉伯数字，用于时间小时。"""
+    if "十" in text:
+        left, _, right = text.partition("十")
+        tens = _CN_DIGITS.get(left, 1) if left else 1
+        ones = _CN_DIGITS.get(right, 0) if right else 0
+        return tens * 10 + ones
+    value = 0
+    for char in text:
+        value = value * 10 + _CN_DIGITS.get(char, 0)
+    return value
 
 
 def normalize(text: str) -> str:
@@ -97,6 +130,7 @@ def normalize(text: str) -> str:
         raw = raw.replace(src, dst)
     for src, dst in (("～", "-"), ("~", "-"), ("—", "-"), ("–", "-"), ("－", "-")):
         raw = raw.replace(src, dst)
+    raw = _CN_HOUR_RE.sub(lambda match: str(_cn_number(match.group(1))), raw)
     raw = re.sub(r"(\d{1,2})\s*[点时時]\s*半", r"\1:30", raw)
     raw = re.sub(r"(\d{1,2})\s*[点时時]\s*(\d{1,2})\s*分?", r"\1:\2", raw)
     raw = re.sub(r"(\d{1,2})\s*[点时時]", r"\1:00", raw)
@@ -226,6 +260,7 @@ def parse_time(
     notes: list[str] = []
     cross_midnight = False
     default_duration = False
+    open_end = False
 
     range_match = _RANGE_RE.search(work)
     if range_match:
@@ -251,6 +286,7 @@ def parse_time(
             p1 = found.group(0) if found else None
         h2, mi2 = h1, mi1
         default_duration = True
+        open_end = True
 
     if not (0 <= mi1 <= 59 and 0 <= mi2 <= 59 and 0 <= h1 <= 24 and 0 <= h2 <= 24):
         raise TimeParseError()
@@ -316,7 +352,6 @@ def parse_time(
             notes.append("结束时间早于开始时间，已按跨天处理")
     else:
         end_dt = start_dt + timedelta(minutes=default_duration_minutes)
-        notes.append(f"未填写结束时间，默认按 {default_duration_minutes // 60} 小时处理")
 
     # ---------- 已过时间自动顺延 ----------
     if relative_kind == "week" and not explicit_date and start_dt <= now:
@@ -338,6 +373,7 @@ def parse_time(
         notes=notes,
         cross_midnight=cross_midnight,
         default_duration=default_duration,
+        open_end=open_end,
     )
 
 
@@ -351,7 +387,9 @@ def format_date(dt: datetime, now: datetime) -> str:
     return f"{prefix}{dt.month}月{dt.day:02d}日 {WEEKDAY_NAMES[dt.weekday()]}"
 
 
-def format_time_range(start: datetime, end: datetime) -> str:
+def format_time_range(start: datetime, end: datetime, open_end: bool = False) -> str:
+    if open_end:
+        return f"{start:%H:%M} 起"
     if end.date() == start.date():
         return f"{start:%H:%M}-{end:%H:%M}"
     if (end.date() - start.date()).days == 1:
@@ -359,14 +397,16 @@ def format_time_range(start: datetime, end: datetime) -> str:
     return f"{start:%H:%M}-{end.month}月{end.day}日 {end:%H:%M}"
 
 
-def format_notice_time(start: datetime, end: datetime, now: datetime) -> str:
-    return f"{format_date(start, now)} {format_time_range(start, end)}"
+def format_notice_time(
+    start: datetime, end: datetime, now: datetime, open_end: bool = False
+) -> str:
+    return f"{format_date(start, now)} {format_time_range(start, end, open_end)}"
 
 
-def format_preview_time(start: datetime, end: datetime) -> str:
+def format_preview_time(start: datetime, end: datetime, open_end: bool = False) -> str:
     return (
         f"{start.year}-{start.month:02d}-{start.day:02d} "
-        f"{WEEKDAY_NAMES[start.weekday()]} {format_time_range(start, end)}"
+        f"{WEEKDAY_NAMES[start.weekday()]} {format_time_range(start, end, open_end)}"
     )
 
 

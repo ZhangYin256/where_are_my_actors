@@ -32,3 +32,6 @@ class Gateway(Protocol):
 
     async def bot_is_group_admin(self, group_id: str) -> bool:
         """机器人在群内是否为管理员 / 群主。"""
+
+    async def get_group_notice(self, group_id: str) -> str | None:
+        """读取群最新公告文本；没有公告或读取失败返回 None。"""

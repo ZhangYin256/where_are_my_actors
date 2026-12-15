@@ -12,6 +12,7 @@ from datetime import time as dtime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import help as help_texts
+from .announcement import AnnouncementEvent, parse_announcement
 from .config import Settings
 from .db import Repository
 from .errors import ConfigError, NotFound, PermissionDenied, StateError, UserError
@@ -20,6 +21,7 @@ from .fields import (
     PersonInfo,
     clean_value,
     format_remind_minutes,
+    is_all_word,
     is_empty_value,
     parse_fields,
     parse_participants,
@@ -39,6 +41,8 @@ from .models import (
 )
 from .permissions import can_grant, highest_role, require, role_label
 from .render import (
+    announcement_preview_message,
+    announcement_published_message,
     audit_message,
     cancel_notice_message,
     config_message,
@@ -61,13 +65,20 @@ CONFIRM_KINDS = {
     "确认发布": "publish",
     "确认修改": "modify",
     "确认重发": "republish",
+    "确认公告": "announcement",
 }
 CANCEL_KINDS = {
     "取消发布": "publish",
     "取消修改": "modify",
     "取消重发": "republish",
+    "取消公告": "announcement",
 }
-KIND_LABELS = {"publish": "发布", "modify": "修改", "republish": "重发"}
+KIND_LABELS = {
+    "publish": "发布",
+    "modify": "修改",
+    "republish": "重发",
+    "announcement": "公告发布",
+}
 
 # 需要“管理权限”的命令：私聊时只在本人的管理剧组中自动选择
 _MANAGE_COMMANDS = {
@@ -84,6 +95,7 @@ _MANAGE_COMMANDS = {
     "演员标签",
     "发布排练",
     "排练通知",
+    "解析公告",
     "排练修改",
     "排练重发",
     "取消排练",
@@ -159,6 +171,7 @@ def _draft_to_payload(draft: RehearsalDraft) -> dict:
     return {
         "start_at": iso(draft.start_at),
         "end_at": iso(draft.end_at),
+        "open_end": bool(draft.open_end),
         "location": draft.location,
         "content": list(draft.content),
         "remark": draft.remark,
@@ -184,6 +197,7 @@ def _draft_from_payload(payload: dict) -> RehearsalDraft:
     return RehearsalDraft(
         start_at=parse_iso(payload.get("start_at")) or now_utc(),
         end_at=parse_iso(payload.get("end_at")) or now_utc(),
+        open_end=bool(payload.get("open_end")),
         location=payload.get("location", ""),
         content=list(payload.get("content", [])),
         remark=payload.get("remark", ""),
@@ -209,6 +223,7 @@ def _draft_from_rehearsal(rehearsal: Rehearsal) -> RehearsalDraft:
     return RehearsalDraft(
         start_at=rehearsal.start_at,
         end_at=rehearsal.end_at,
+        open_end=rehearsal.open_end,
         location=rehearsal.location,
         content=list(rehearsal.content),
         remark=rehearsal.remark,
@@ -366,6 +381,8 @@ class RehearsalService:
                     return []
                 return [self._reply(ctx, help_texts.topic("发布排练", self.prefix) or "")]
             return await self._cmd_publish(ctx, troupe, rest)
+        if cmd == "解析公告":
+            return await self._cmd_parse_announcement(ctx, troupe, rest)
         if cmd in ("排练列表", "排练历史"):
             return await self._cmd_list(ctx, troupe, rest, history=cmd == "排练历史")
         if cmd == "排练详情":
@@ -573,6 +590,17 @@ class RehearsalService:
                 return PersonInfo(actor.qq_id, actor.display_name, tag)
             for member in members:
                 if keyword in (member.display_name, member.nickname, member.qq):
+                    return PersonInfo(member.qq, member.display_name)
+            compact = re.sub(r"\s+", "", keyword)
+            for member in members:
+                names = (
+                    member.display_name,
+                    member.nickname,
+                    member.card,
+                )
+                if any(
+                    name and re.sub(r"\s+", "", name) == compact for name in names
+                ):
                     return PersonInfo(member.qq, member.display_name)
             return None
 
@@ -1252,6 +1280,7 @@ class RehearsalService:
             draft = RehearsalDraft(
                 start_at=parsed.start,
                 end_at=parsed.end,
+                open_end=parsed.open_end,
                 location=clean_value(fields.get("location")),
                 content=split_content(fields.get("content", "")),
                 remark=clean_value(fields.get("remark")),
@@ -1309,6 +1338,418 @@ class RehearsalService:
         )
         return [self._reply(ctx, message)]
 
+    # ------------------------------------------------------------------
+    # 群公告解析
+    # ------------------------------------------------------------------
+    async def _cmd_parse_announcement(
+        self, ctx: CommandContext, troupe: Troupe, rest: str
+    ) -> list[Reply]:
+        self._require(troupe, ctx.qq, "publish")
+        now = self.now()
+        source = (rest or "").strip()
+        if not source:
+            try:
+                source = await self.gateway.get_group_notice(troupe.group_id) or ""
+            except Exception as exc:
+                self.repo.add_audit(
+                    troupe.id,
+                    ctx.qq,
+                    "parse_failed",
+                    target="解析公告",
+                    summary="读取群公告失败",
+                    result="fail",
+                    message=str(exc),
+                    now=now,
+                )
+                raise StateError(
+                    f"读取群公告失败：{exc}\n"
+                    f"也可以直接把公告文本跟在命令后面：{self.prefix}解析公告 公告内容"
+                ) from exc
+        if not source.strip():
+            raise UserError(
+                "没有读取到群公告。\n"
+                f"可以直接把公告文本跟在命令后面：{self.prefix}解析公告 公告内容"
+            )
+
+        actors = self.repo.list_actors(troupe.id)
+        known_tags = {tag for actor in actors for tag in actor.remark_tags if tag}
+        parsed = parse_announcement(
+            source,
+            now=now.astimezone(troupe.tz),
+            evening_threshold=troupe.ambiguous_evening_threshold,
+            known_tags=known_tags,
+        )
+        issues = list(parsed.issues)
+        drafts: list[RehearsalDraft] = []
+        for event in parsed.events:
+            draft, event_issues = await self._announcement_event_draft(
+                troupe, event, now
+            )
+            issues.extend(event_issues)
+            if draft is not None:
+                drafts.append(draft)
+
+        if not drafts:
+            detail = "\n".join(f"- {issue}" for issue in issues) or "未识别到任何排练时间与人员。"
+            self.repo.add_audit(
+                troupe.id,
+                ctx.qq,
+                "parse_failed",
+                target="解析公告",
+                summary="未解析出可发布的排练",
+                result="fail",
+                message=detail[:500],
+                now=now,
+            )
+            raise UserError(f"未能从公告中解析出排练信息：\n{detail}")
+
+        self._apply_announcement_notes(drafts, parsed.global_notes, parsed.untimed)
+        issues = list(dict.fromkeys(issues))
+        if not issues:
+            return await self._publish_announcement_drafts(
+                ctx,
+                troupe,
+                drafts,
+                title=parsed.title,
+                untimed=list(parsed.untimed),
+                issues=[],
+            )
+
+        payload = {
+            "title": parsed.title,
+            "drafts": [_draft_to_payload(draft) for draft in drafts],
+            "issues": issues,
+            "untimed": list(parsed.untimed),
+        }
+        action = self.repo.create_pending(
+            troupe.id,
+            "announcement",
+            ctx.qq,
+            troupe.group_id,
+            payload,
+            now=now,
+        )
+        self.repo.add_audit(
+            troupe.id,
+            ctx.qq,
+            "parse_announcement",
+            target=action.id,
+            summary=f"公告解析存在问题，生成预览，共{len(drafts)}条",
+            now=now,
+        )
+        message = announcement_preview_message(
+            troupe,
+            parsed.title,
+            drafts,
+            action_id=action.id,
+            now=now,
+            prefix=self.prefix,
+            issues=issues,
+            untimed=list(parsed.untimed),
+        )
+        return [self._reply(ctx, message)]
+
+    async def _announcement_event_draft(
+        self,
+        troupe: Troupe,
+        event: AnnouncementEvent,
+        now: datetime,
+    ) -> tuple[RehearsalDraft | None, list[str]]:
+        issues: list[str] = []
+        for note in event.time_notes:
+            issues.append(f"排练「{event.header}」：{note}")
+        if not event.participants:
+            issues.append(f"排练「{event.header}」缺少参与人员")
+            return None, issues
+        mode, participants, people_notes = await self._parse_announcement_people(
+            troupe, event.participants
+        )
+        issues.extend(people_notes)
+        if mode == "specified" and not participants:
+            issues.append(f"排练「{event.header}」缺少参与人员")
+            return None, issues
+        unresolved = [p.display_name for p in participants if not p.precise]
+        if unresolved:
+            issues.append(
+                f"排练「{event.header}」以下人员无法匹配到群成员："
+                + "、".join(unresolved)
+            )
+        draft = RehearsalDraft(
+            start_at=event.start_at,
+            end_at=event.end_at,
+            open_end=event.open_end,
+            location=event.location,
+            content=list(event.content),
+            remark=event.remark,
+            participants=participants,
+            participant_mode=mode,
+            notify_all=False,
+            remind_minutes=troupe.reminders,
+            raw_text=event.header,
+        )
+        return draft, issues
+
+    async def _parse_announcement_people(
+        self, troupe: Troupe, entries: list[str]
+    ) -> tuple[str, list[Participant], list[str]]:
+        """解析公告里的人员条目。
+
+        公告中的 ``@张三 湖区`` 是完整昵称（可能含空格和“湖区”后缀），
+        因此按条目逐个匹配，不按空格拆散。
+        """
+        if any(is_all_word(entry) for entry in entries):
+            return "all", [], []
+        members = await self._group_members(troupe.group_id)
+        resolve = self._resolver(troupe, members)
+        member_map = {m.qq: m for m in members}
+        participants: list[Participant] = []
+        seen: set[str] = set()
+        for entry in entries:
+            raw = entry.strip()
+            if not raw:
+                continue
+            mention_match = MENTION_TOKEN_RE.fullmatch(raw)
+            if mention_match:
+                qq = mention_match.group(1)
+                name = mention_match.group(2).strip()
+                member = member_map.get(qq)
+                if not name:
+                    if member is not None:
+                        name = member.display_name
+                    else:
+                        row = self.repo.get_user(qq)
+                        name = row["nickname"] if row and row["nickname"] else qq
+                if not name:
+                    name = qq
+                key = f"q:{qq}"
+                if key in seen:
+                    continue
+                seen.add(key)
+                participants.append(
+                    Participant(qq_id=qq, display_name=name, precise=True)
+                )
+                continue
+            if raw.startswith("@"):
+                keyword = raw[1:].strip()
+                info = resolve(keyword)
+                if info and info.qq:
+                    key = f"q:{info.qq}"
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    participants.append(
+                        Participant(
+                            qq_id=info.qq,
+                            display_name=info.display_name,
+                            remark_tag=info.tag,
+                            precise=True,
+                        )
+                    )
+                else:
+                    key = f"t:{keyword}"
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    participants.append(
+                        Participant(qq_id=None, display_name=keyword, precise=False)
+                    )
+                continue
+            info = resolve(raw)
+            if info and info.qq:
+                key = f"q:{info.qq}"
+                if key in seen:
+                    continue
+                seen.add(key)
+                participants.append(
+                    Participant(
+                        qq_id=info.qq,
+                        display_name=info.display_name,
+                        remark_tag=info.tag,
+                        precise=True,
+                    )
+                )
+            else:
+                key = f"t:{raw}"
+                if key in seen:
+                    continue
+                seen.add(key)
+                participants.append(
+                    Participant(qq_id=None, display_name=raw, precise=False)
+                )
+        return "specified", participants, []
+
+    @staticmethod
+    def _append_remark(draft: RehearsalDraft, lines: list[str]) -> None:
+        cleaned = [line.strip() for line in lines if line and line.strip()]
+        if not cleaned:
+            return
+        existing = draft.remark.strip()
+        parts = [existing] if existing else []
+        for line in cleaned:
+            if line not in existing:
+                parts.append(line)
+        draft.remark = "\n".join(parts)
+
+    def _apply_announcement_notes(
+        self,
+        drafts: list[RehearsalDraft],
+        global_notes: list[str],
+        untimed: list[str],
+    ) -> None:
+        if not drafts:
+            return
+        reminder_lines = [
+            line
+            for line in global_notes
+            if re.search(r"记得|注意|别忘|携带", line)
+        ]
+        for draft in drafts:
+            self._append_remark(draft, reminder_lines)
+        other_lines = [line for line in global_notes if line not in reminder_lines]
+        main_index = next(
+            (i for i, draft in enumerate(drafts) if draft.participant_mode == "all"),
+            0,
+        )
+        self._append_remark(drafts[main_index], other_lines + list(untimed))
+
+    @staticmethod
+    def _same_announcement_rehearsal(
+        existing: Rehearsal, draft: RehearsalDraft
+    ) -> bool:
+        if existing.start_at != draft.start_at:
+            return False
+        if existing.open_end != draft.open_end:
+            return False
+        if existing.content != draft.content:
+            return False
+        if existing.participant_mode != draft.participant_mode:
+            return False
+        left = sorted((p.qq_id or "", p.display_name) for p in existing.participants)
+        right = sorted((p.qq_id or "", p.display_name) for p in draft.participants)
+        return left == right
+
+    async def _publish_announcement_drafts(
+        self,
+        ctx: CommandContext,
+        troupe: Troupe,
+        drafts: list[RehearsalDraft],
+        *,
+        title: str,
+        untimed: list[str],
+        issues: list[str],
+        pending_action: PendingAction | None = None,
+    ) -> list[Reply]:
+        now = self.now()
+        existing = self.repo.list_rehearsals(
+            troupe.id,
+            statuses=("published", "cancelled", "completed"),
+        )
+        created: list[Rehearsal] = []
+        skipped: list[Rehearsal] = []
+        for draft in drafts:
+            duplicate = next(
+                (
+                    item
+                    for item in existing
+                    if self._same_announcement_rehearsal(item, draft)
+                ),
+                None,
+            )
+            if duplicate is not None:
+                skipped.append(duplicate)
+                continue
+            rehearsal = self.repo.create_rehearsal(
+                troupe.id, draft, created_by=ctx.qq, now=now
+            )
+            self.repo.create_jobs(
+                rehearsal.id,
+                troupe.id,
+                self._triggers(rehearsal.start_at, draft.remind_minutes),
+                now,
+            )
+            self.repo.add_audit(
+                troupe.id,
+                ctx.qq,
+                "publish",
+                target=f"编号{rehearsal.seq}",
+                summary=(
+                    "公告解析创建 "
+                    + format_notice_time(
+                        rehearsal.start_at.astimezone(troupe.tz),
+                        rehearsal.end_at.astimezone(troupe.tz),
+                        now.astimezone(troupe.tz),
+                        rehearsal.open_end,
+                    )
+                ),
+                now=now,
+            )
+            created.append(rehearsal)
+        if pending_action is not None:
+            self.repo.set_pending_status(pending_action.id, "consumed")
+        self.repo.add_audit(
+            troupe.id,
+            ctx.qq,
+            "parse_announcement",
+            target=title or "群公告",
+            summary=f"公告解析创建{len(created)}条，跳过重复{len(skipped)}条",
+            now=now,
+        )
+        message = announcement_published_message(
+            troupe,
+            title,
+            created,
+            now=now,
+            skipped=skipped,
+            untimed=untimed,
+            issues=issues,
+        )
+        return [self._reply(ctx, message)]
+
+    async def _execute_announcement(
+        self,
+        ctx: CommandContext,
+        action: PendingAction,
+        troupe: Troupe,
+        extra: str,
+    ) -> list[Reply]:
+        payload = action.payload or {}
+        drafts = [
+            _draft_from_payload(item)
+            for item in payload.get("drafts", [])
+            if isinstance(item, dict)
+        ]
+        if not drafts:
+            raise UserError("该公告预览中没有可发布的排练，请重新发送解析公告。")
+        selected = drafts
+        if extra:
+            indices: list[int] = []
+            for part in re.split(r"[\s,，、]+", extra):
+                if not part:
+                    continue
+                if not part.isdigit():
+                    raise UserError(
+                        f"条目编号无效：{part}\n请使用如 {self.prefix}确认公告 {action.id} 1,3"
+                    )
+                number = int(part)
+                if number < 1 or number > len(drafts):
+                    raise UserError(
+                        f"条目编号超出范围：{number}（共 {len(drafts)} 条）"
+                    )
+                if number not in indices:
+                    indices.append(number)
+            if not indices:
+                raise UserError("请指定要发布的条目编号，如 1,3。")
+            selected = [drafts[number - 1] for number in indices]
+        return await self._publish_announcement_drafts(
+            ctx,
+            troupe,
+            selected,
+            title=str(payload.get("title", "")),
+            untimed=list(payload.get("untimed", [])),
+            issues=list(payload.get("issues", [])),
+            pending_action=action,
+        )
+
     async def _cmd_modify(
         self, ctx: CommandContext, troupe: Troupe, rest: str
     ) -> list[Reply]:
@@ -1343,6 +1784,7 @@ class RehearsalService:
                 )
                 draft.start_at = parsed.start
                 draft.end_at = parsed.end
+                draft.open_end = parsed.open_end
                 notes.extend(parsed.notes)
             if fields.has("location"):
                 draft.location = clean_value(fields.get("location"))
@@ -1380,7 +1822,9 @@ class RehearsalService:
             )
             raise
         original = format_preview_time(
-            rehearsal.start_at.astimezone(troupe.tz), rehearsal.end_at.astimezone(troupe.tz)
+            rehearsal.start_at.astimezone(troupe.tz),
+            rehearsal.end_at.astimezone(troupe.tz),
+            rehearsal.open_end,
         )
         payload = {"rehearsal_id": rehearsal.id, "seq": seq, "draft": _draft_to_payload(draft)}
         action = self.repo.create_pending(
@@ -1473,9 +1917,12 @@ class RehearsalService:
     async def _cmd_pending(
         self, ctx: CommandContext, cmd: str, rest: str
     ) -> list[Reply]:
+        parts = (rest or "").strip().split(maxsplit=1)
+        action_id = parts[0] if parts else ""
+        extra = parts[1].strip() if len(parts) > 1 else ""
         if cmd in CANCEL_KINDS:
             kind = CANCEL_KINDS[cmd]
-            action = self._load_pending(ctx, kind, rest.strip())
+            action = self._load_pending(ctx, kind, action_id)
             self.repo.set_pending_status(action.id, "cancelled")
             self.repo.add_audit(
                 action.troupe_id,
@@ -1486,7 +1933,7 @@ class RehearsalService:
             )
             return [self._reply(ctx, f"已取消本次{KIND_LABELS.get(kind, kind)}操作（{action.id}）。")]
         kind = CONFIRM_KINDS[cmd]
-        action = self._load_pending(ctx, kind, rest.strip())
+        action = self._load_pending(ctx, kind, action_id)
         troupe = self.repo.get_troupe(action.troupe_id)
         if troupe is None:
             raise NotFound("预览对应的剧组不存在。")
@@ -1494,12 +1941,19 @@ class RehearsalService:
         self._require(
             troupe,
             ctx.qq,
-            {"publish": "publish", "modify": "modify", "republish": "republish"}[kind],
+            {
+                "publish": "publish",
+                "modify": "modify",
+                "republish": "republish",
+                "announcement": "publish",
+            }[kind],
         )
         if kind == "publish":
             return await self._execute_publish(ctx, action, troupe)
         if kind == "modify":
             return await self._execute_modify(ctx, action, troupe)
+        if kind == "announcement":
+            return await self._execute_announcement(ctx, action, troupe, extra)
         return await self._execute_republish(ctx, action, troupe)
 
     def _triggers(self, start_at: datetime, minutes: tuple[int, ...]) -> list[datetime]:
@@ -1533,7 +1987,7 @@ class RehearsalService:
             self.repo.set_pending_status(action.id, "consumed")
         summary = (
             f"编号{rehearsal.seq} "
-            f"{format_notice_time(rehearsal.start_at.astimezone(troupe.tz), rehearsal.end_at.astimezone(troupe.tz), now.astimezone(troupe.tz))}"
+            f"{format_notice_time(rehearsal.start_at.astimezone(troupe.tz), rehearsal.end_at.astimezone(troupe.tz), now.astimezone(troupe.tz), rehearsal.open_end)}"
         )
         self.repo.add_audit(
             troupe.id, ctx.qq, "publish", target=f"编号{rehearsal.seq}", summary=summary, now=now
@@ -1573,7 +2027,7 @@ class RehearsalService:
             self._reply(
                 ctx,
                 f"✅ 已发布排练通知（编号 {rehearsal.seq}）。\n"
-                f"时间：{format_notice_time(rehearsal.start_at.astimezone(troupe.tz), rehearsal.end_at.astimezone(troupe.tz), now.astimezone(troupe.tz))}\n"
+                f"时间：{format_notice_time(rehearsal.start_at.astimezone(troupe.tz), rehearsal.end_at.astimezone(troupe.tz), now.astimezone(troupe.tz), rehearsal.open_end)}\n"
                 f"提醒：{remind_note}\n"
                 f"发送 {self.prefix}排练详情 {rehearsal.seq} 查看详情。",
             )

@@ -68,7 +68,17 @@ MENTION_CLOSE = "\x03"
 MENTION_TOKEN_RE = re.compile(r"\x01(\d+)\x02([^\x03]*)\x03")
 
 _TAG_SUFFIX_RE = re.compile(r"[（(\[【]\s*([^()（）\[\]【】]+?)\s*[)）\]】]\s*$")
-_ALL_WORDS = {"全体成员", "全体", "全群", "全员", "所有人", "everyone", "all"}
+_ALL_WORDS = {
+    "全体成员",
+    "全体演员",
+    "全体人员",
+    "全体",
+    "全群",
+    "全员",
+    "所有人",
+    "everyone",
+    "all",
+}
 
 REMIND_OFF_WORDS = {"关闭", "关", "否", "off", "none", "无", "不提醒"}
 
@@ -100,6 +110,13 @@ def is_empty_value(value: str | None) -> bool:
     if value is None:
         return True
     return value.strip().casefold() in EMPTY_VALUES
+
+
+def is_all_word(value: str | None) -> bool:
+    text = (value or "").strip()
+    if text.startswith("@"):
+        text = text[1:]
+    return text.casefold() in _ALL_WORDS
 
 
 def clean_value(value: str | None) -> str:

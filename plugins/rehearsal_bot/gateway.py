@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import html
 
 import nonebot
 from nonebot.adapters.onebot.v11 import Bot
@@ -97,3 +98,39 @@ class OneBotGateway:
         bot = self._bot()
         info = await self.get_group_member_info(str(group_id), str(bot.self_id))
         return bool(info and info.role in ("owner", "admin"))
+
+    async def get_group_notice(self, group_id: str) -> str | None:
+        bot = self._bot()
+        data = None
+        last_error: Exception | None = None
+        for action in ("_get_group_notice", "get_group_notice"):
+            try:
+                data = await bot.call_api(action, group_id=int(group_id))
+                break
+            except Exception as exc:  # 不同 OneBot / NapCat 版本接口名不同
+                last_error = exc
+        if data is None:
+            if last_error is not None:
+                raise RuntimeError(f"读取群公告失败：{last_error}") from last_error
+            return None
+        notices = data if isinstance(data, list) else []
+        if isinstance(data, dict):
+            notices = data.get("notices") or data.get("data") or []
+        ordered = sorted(
+            (item for item in notices if isinstance(item, dict)),
+            key=lambda item: item.get("publish_time", 0),
+            reverse=True,
+        )
+        for item in ordered:
+            if item.get("send_to_new_member"):
+                continue
+            message = item.get("message")
+            if isinstance(message, dict):
+                text = str(message.get("text") or "")
+            else:
+                text = str(message or "")
+            # NapCat 群公告文本里的换行 / 空格是 HTML 实体（&#10; / &nbsp;）
+            text = html.unescape(text).replace("\xa0", " ")
+            if text.strip():
+                return text
+        return None

@@ -33,7 +33,7 @@ RehearsalService（业务核心）
 设计目标：
 
 1. **业务与协议解耦**：核心 `rehearsal/` 不依赖 NoneBot，可在模拟器与测试中完整运行；
-2. **智能发布确认**：无风险时直接发布；存在时间顺延、文本人员、开始已过、错过提醒等风险时先预览再确认；可配置为总是预览；
+2. **智能发布确认**：无风险时直接发布；存在时间顺延、文本人员、开始已过、错过提醒等风险时先预览再确认；可配置为总是预览；群公告解析无问题时直接创建排练，仅回复汇总消息；
 3. **可靠提醒**：任务持久化、原子抢占、防重复、失败重试、重启恢复；
 4. **可追溯**：审计日志覆盖关键操作与提醒结果。
 
@@ -46,11 +46,12 @@ RehearsalService（业务核心）
 | `bot.py` | 初始化 NoneBot、注册 OneBot 适配器、加载插件、配置文件日志 |
 | `plugins/rehearsal_bot/__init__.py` | 消息事件接入、前缀过滤、回复发送、启动提醒任务、群管理变更同步 |
 | `plugins/rehearsal_bot/config.py` | NoneBot 插件配置（`REHEARSAL_*` 环境变量） |
-| `plugins/rehearsal_bot/gateway.py` | OneBot V11 网关：发群 / 发私聊 / 群成员查询 / 机器人是否群管理 |
+| `plugins/rehearsal_bot/gateway.py` | OneBot V11 网关：发群 / 发私聊 / 群成员查询 / 群公告读取（`_get_group_notice`）/ 机器人是否群管理 |
 | `rehearsal/service.py` | 命令分发、权限校验、业务流程、提醒发送 |
 | `rehearsal/db.py` | SQLite schema、迁移版本、Repository |
 | `rehearsal/models.py` | 实体、消息段（Text / At / AtAll）、长消息拆分 |
 | `rehearsal/timeparse.py` | 中文模糊时间解析与格式化 |
+| `rehearsal/announcement.py` | 群公告分段解析（时间 / 人员 / 内容 / 备注 / 未排期内容） |
 | `rehearsal/fields.py` | 字段、人员、提醒、范围、标签解析 |
 | `rehearsal/render.py` | 通知、预览、提醒、列表、私聊安排、审计等渲染 |
 | `rehearsal/permissions.py` | 角色等级、能力矩阵、授权规则 |
@@ -60,7 +61,7 @@ RehearsalService（业务核心）
 | `rehearsal/simulator.py` | 离线 REPL 与脚本执行 |
 | `rehearsal/onebot.py` | 核心消息段 ↔ OneBot 消息 |
 | `scripts/` | 备份、健康检查、演示生成 |
-| `tests/` | 209 个单元 / 集成测试 |
+| `tests/` | 227 个单元 / 集成测试 |
 
 ---
 
@@ -181,11 +182,32 @@ ReminderWorker 每 10 秒：
 
 私聊初始化不向群里发送任何消息；群内初始化仍保留 `#初始化剧组 名称` 的原有流程。
 
+### 3.6 群公告解析流程
+
+```text
+#解析公告 [公告文本]
+  → 无文本时调用 NapCat _get_group_notice 读取最新群公告（HTML 实体换行 / 空格还原）
+  → parse_announcement:
+       - 识别标题、事件行、人员 / 内容 / 地点 / 备注字段
+       - 支持中文数字、“七点过 / 12点钟 / 7点起”等只有开始时间的写法
+       - @张三 湖区 按完整昵称 / 群名片匹配（不拆成人员标签）
+       - 无具体时间的活动进入“未排期内容”
+  → 服务层解析人员（QQ / 群名片 / 演员表）并生成 RehearsalDraft
+  → 无解析问题:
+       - 直接创建 rehearsal + reminder_job
+       - 仅回复一条汇总（解析预览 + 创建成功编号）
+       - 不逐条发送正式 #排练通知
+  → 有解析问题:
+       - 写入 pending_action（kind=announcement，A001，30 分钟有效）
+       - 返回预览；#确认公告 A001 [1,3] 发布，或 #取消公告 A001 放弃
+  → 已存在相同开始时间 / 内容 / 人员的排练自动跳过
+```
+
 ---
 
 ## 4. 数据模型
 
-SQLite 文件默认 `data/rehearsal.db`，启用 WAL。schema 版本通过 `PRAGMA user_version` 管理（当前为 `2`）。
+SQLite 文件默认 `data/rehearsal.db`，启用 WAL。schema 版本通过 `PRAGMA user_version` 管理（当前为 `3`）。
 
 ```text
 troupe 1 ──< role_binding
@@ -215,7 +237,7 @@ user（昵称缓存）
 | `rehearsal` | 排练通知 | `UNIQUE(troupe_id, seq)` |
 | `rehearsal_participant` | 本次排练参与人 | 级联删除 |
 | `reminder_job` | 提醒任务 | `UNIQUE(rehearsal_id, trigger_at)` |
-| `pending_action` | 预览 / 待确认操作 | 主键 `P001/M001/R001` |
+| `pending_action` | 预览 / 待确认操作 | 主键 `P001/M001/R001/A001` |
 | `audit_log` | 审计 | 按 `troupe_id, id` 索引 |
 | `setting` | 全局运行参数 | 键值 |
 
@@ -224,7 +246,8 @@ user（昵称缓存）
 - 所有绝对时间以 **UTC ISO 8601** 存储（如 `2026-11-13T11:00:00+00:00`）；
 - 展示时转换为剧组时区；
 - 排练编号 `seq` 在剧组内自增，跨剧组可重复；数据库主键 `id` 全局唯一；
-- 预览 ID 全局自增（P/M/R 前缀分别计数），避免跨剧组冲突。
+- 预览 ID 全局自增（P/M/R/A 前缀分别计数），避免跨剧组冲突；
+- `rehearsal.open_end=1` 表示只有开始时间、没有明确结束时间，展示为 `19:00 起`；`end_at` 仍保存内部默认结束时间。
 
 ### 4.3 状态
 
@@ -258,7 +281,7 @@ pending ──claim──> sending ──成功──> sent
 `rehearsal/timeparse.py` 的处理顺序：
 
 ```text
-1. 归一化：全角转半角、今晚→今天 晚上、点/时→:、半→:30、到/至→-、空白压缩
+1. 归一化：全角转半角、今晚→今天 晚上、中文数字小时→阿拉伯数字、点/时→:、半→:30、到/至→-、空白压缩
 2. 提取日期：2026-11-13 / 10月21日 / 10.21 / 周一 / 星期一 / 礼拜一 / 今天 / 明天 / 后天
 3. 提取时间范围与时段词：早上 / 上午 / 中午 / 下午 / 傍晚 / 晚上 / 晚 / 凌晨
 4. 解析日期基准：
@@ -269,7 +292,8 @@ pending ──claim──> sending ──成功──> sent
    - 有时段词：按时段偏移
    - 无时段词：开始小时 < 晚上阈值 → 视为晚上（默认 +12）
    - 结束时间跟随开始时段；结束 ≤ 开始 → 跨天
-6. 生成 ParsedTime(start, end, notes)
+6. 只有开始时间（无范围）：open_end=True，展示为 `X 起`；内部 end=start+默认 2 小时，不额外提示
+7. 生成 ParsedTime(start, end, notes, open_end)
 ```
 
 晚上阈值按剧组配置（`ambiguous_evening_threshold`），默认 9。所有自动调整都写入 `notes`，在预览中展示。
@@ -468,6 +492,7 @@ troupe 表（剧组配置）
 |---|---|
 | 新增命令 | `service._dispatch` 增加命令 → 实现 `_cmd_xxx` → 补充帮助与测试 |
 | 新增时间写法 | `timeparse.normalize` / 日期 / 时间正则，补 `tests/test_timeparse.py` |
+| 新增公告格式 | `announcement.py` 解析规则 + `render.announcement_*` + `tests/test_announcement.py` |
 | 新增字段 | `fields.FIELD_ALIASES` + 解析 + 渲染 + 测试 |
 | 新增通知渠道 | 实现新的 `Gateway` 协议，复用 `RehearsalService` |
 | 迁移 PostgreSQL | 替换 `Repository` 实现，保持服务层接口 |
@@ -491,5 +516,6 @@ troupe 表（剧组配置）
 | 提醒崩溃恢复 | 未发送应恢复 | 发送中崩溃标记失败、不重发 | 优先保证不重复发送 |
 | 审计角色字段 | 示例含角色 | 存 QQ + 动作；展示时解析昵称 | 规格字段列表未要求快照角色 |
 | 全局配置 | 聊天命令修改 | 仅运行参数可改；连接 / 路径改 `.env` | 避免聊天误改导致服务不可用 |
+| 群公告解析 | 规格 v1.0 未包含 | 新增 `#解析公告`、`#确认公告`、`#取消公告`；无问题直接创建且仅发汇总 | 后续需求：简化公告转排练通知 |
 
 这些差异均不影响规格验收项，详见 [ACCEPTANCE.md](ACCEPTANCE.md)。

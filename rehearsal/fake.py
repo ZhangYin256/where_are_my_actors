@@ -28,9 +28,11 @@ class FakeGateway:
         self,
         groups: dict[str, list[Member]] | None = None,
         bot_admin: dict[str, bool] | None = None,
+        group_notices: dict[str, str] | None = None,
     ) -> None:
         self.groups: dict[str, list[Member]] = groups or {}
         self.bot_admin: dict[str, bool] = bot_admin or {}
+        self.group_notices: dict[str, str] = group_notices or {}
         self.sent: list[SentMessage] = []
         self.group_send_error: str | None = None
         self.private_send_error: str | None = None
@@ -78,6 +80,9 @@ class FakeGateway:
 
     async def bot_is_group_admin(self, group_id: str) -> bool:
         return bool(self.bot_admin.get(str(group_id), True))
+
+    async def get_group_notice(self, group_id: str) -> str | None:
+        return self.group_notices.get(str(group_id))
 
     # -- 测试辅助 ------------------------------------------------------
     def messages_to(self, group_id: str) -> list[Message]:

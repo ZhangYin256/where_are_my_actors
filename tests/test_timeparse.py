@@ -165,6 +165,34 @@ def test_single_time_defaults_to_two_hours():
     assert result.start.hour == 19 and result.start.minute == 30
     assert result.end.hour == 21 and result.end.minute == 30
     assert result.default_duration is True
+    assert result.open_end is True
+    assert result.notes == []
+
+
+def test_start_only_formats_with_qi():
+    result = parse("周五19:30")
+    assert format_time_range(result.start, result.end, result.open_end) == "19:30 起"
+    assert (
+        format_notice_time(result.start, result.end, SAT_13, result.open_end)
+        == "11月13日 周五 19:30 起"
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "hour", "minute"),
+    [
+        ("周四晚上七点过", 19, 0),
+        ("周天早上9点过", 9, 0),
+        ("周六12点钟", 12, 0),
+        ("7点起", 19, 0),
+        ("晚上七点半", 19, 30),
+        ("下午两点", 14, 0),
+    ],
+)
+def test_chinese_numeral_and_start_only(text, hour, minute):
+    result = parse(text)
+    assert result.open_end is True
+    assert (result.start.hour, result.start.minute) == (hour, minute)
 
 
 def test_sunday():
