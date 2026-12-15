@@ -29,7 +29,7 @@ class ReminderWorker:
         self.heartbeat_path = Path(heartbeat_path) if heartbeat_path else None
         self.sync_interval = max(60, int(sync_interval))
         self._stop = asyncio.Event()
-        self._last_sync = 0.0
+        self._last_sync: float | None = None
 
     def stop(self) -> None:
         self._stop.set()
@@ -42,7 +42,7 @@ class ReminderWorker:
             try:
                 await self.service.run_due_reminders()
                 self.service.maintenance()
-                if loop.time() - self._last_sync >= self.sync_interval:
+                if self._last_sync is None or loop.time() - self._last_sync >= self.sync_interval:
                     self._last_sync = loop.time()
                     await self.service.sync_all_groups()
             except asyncio.CancelledError:  # pragma: no cover - 正常退出
