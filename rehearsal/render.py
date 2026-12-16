@@ -151,8 +151,14 @@ def preview_message(
     message.add_text("\n")
     confirm_label = confirms.get(kind, "操作")
     cancel_label = cancels.get(kind, "取消")
-    message.add_text(f"如{confirm_label}，请发送：\n{prefix}{confirm_label} {action_id}\n")
-    message.add_text(f"\n取消请发送：\n{prefix}{cancel_label} {action_id}\n")
+    message.add_text(
+        f"如{confirm_label}，请发送：\n{prefix}{confirm_label}\n"
+        f"如需指定预览编号：{prefix}{confirm_label} {action_id}\n"
+    )
+    message.add_text(
+        f"\n取消请发送：\n{prefix}{cancel_label}\n"
+        f"如需指定预览编号：{prefix}{cancel_label} {action_id}\n"
+    )
     return message
 
 
@@ -569,8 +575,10 @@ def announcement_preview_message(
         for line in untimed:
             message.add_text(f"- {line}\n")
     message.add_text(
-        f"\n如确认发布，请发送：\n{prefix}确认公告 {action_id}\n"
+        f"\n如确认发布，请发送：\n{prefix}确认公告\n"
+        f"如需指定预览编号：{prefix}确认公告 {action_id}\n"
         f"只发布部分条目：\n{prefix}确认公告 {action_id} 1,3\n"
-        f"取消：\n{prefix}取消公告 {action_id}\n"
+        f"取消：\n{prefix}取消公告\n"
+        f"如需指定预览编号：{prefix}取消公告 {action_id}\n"
     )
     return message

@@ -206,6 +206,19 @@ async def test_parse_announcement_with_unresolved_person_requires_confirmation(a
     assert app.gateway.messages_to("100001") == []
 
 
+async def test_confirm_announcement_without_preview_id(app):
+    app.clock.set(NOW)
+    app.gateway.group_notices["100001"] = (
+        "周五晚上七点过唱段\n@不存在的人 湖"
+    )
+    preview = await app.text("#解析公告")
+    assert "如确认发布，请发送：\n#确认公告\n" in preview
+    assert "取消：\n#取消公告\n" in preview
+    confirmed = await app.text("#确认公告")
+    assert "已创建 1 条排练" in confirmed
+    assert app.repo.get_rehearsal(app.troupe_a.id, 1) is not None
+
+
 async def test_parse_announcement_preview_cancel_and_partial(app):
     app.clock.set(NOW)
     app.gateway.group_notices["100001"] = (

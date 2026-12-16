@@ -4,7 +4,7 @@
 
 - 版本：**1.3.0**（对应 `docs/SPEC.md` v1.3）
 - 运行平台：Windows 10/11、Ubuntu 22.04+、Debian 12+、macOS 13+
-- 测试：**233 个自动化测试全部通过**，覆盖时间解析、公告解析、权限、发布、修改、提醒、查询与模拟器
+- 测试：**236 个自动化测试全部通过**，覆盖时间解析、公告解析、权限、发布、修改、提醒、查询与模拟器
 - 部署：Docker Compose 优先，也支持本地进程
 
 ---
@@ -150,7 +150,7 @@ where_are_my_actors/
 │   ├── fake.py                # 内存网关（测试 / 模拟器）
 │   └── simulator.py           # 离线模拟器 CLI
 ├── plugins/rehearsal_bot/     # NoneBot2 适配插件
-├── tests/                     # 233 个 pytest 测试
+├── tests/                     # 236 个 pytest 测试
 ├── scripts/                   # 备份、健康检查、管理员恢复、演示生成
 ├── examples/                  # 演示脚本
 ├── deploy/napcat/             # NapCat 配置示例
@@ -182,7 +182,7 @@ where_are_my_actors/
 
 ```bash
 uv sync
-uv run pytest                 # 233 passed
+uv run pytest                 # 236 passed
 uv run ruff check rehearsal plugins tests bot.py
 uv run python -m rehearsal.simulator --reset
 uv run python scripts/demo.py # 重新生成 docs/DEMO-TRANSCRIPT.md

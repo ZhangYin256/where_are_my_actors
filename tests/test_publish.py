@@ -64,6 +64,25 @@ async def test_publish_requires_preview_confirmation(app):
     assert app.repo.get_rehearsal(app.troupe_a.id, 1) is None
 
 
+async def test_confirm_publish_without_preview_id(app):
+    preview = await app.text(PUBLISH)
+    assert "如确认发布，请发送：\n#确认发布\n" in preview
+    confirmed = await app.text("#确认发布")
+    assert "已发布排练通知" in confirmed
+    assert "编号 1" in confirmed
+    assert app.repo.get_rehearsal(app.troupe_a.id, 1) is not None
+    assert len(app.gateway.messages_to("100001")) == 1
+
+
+async def test_cancel_publish_without_preview_id(app):
+    preview = await app.text(PUBLISH)
+    assert "取消请发送：\n#取消发布\n" in preview
+    cancelled = await app.text("#取消发布")
+    assert "已取消本次发布操作" in cancelled
+    assert app.repo.get_rehearsal(app.troupe_a.id, 1) is None
+    assert await app.text("#确认发布") == "没有找到待确认的发布操作。请先发送对应命令生成预览。"
+
+
 async def test_actor_cannot_publish(app):
     text = await app.text(
         "#发布排练\n时间=明天7~9\n人员=@张三", qq="10003", role="member", nickname="王五"
