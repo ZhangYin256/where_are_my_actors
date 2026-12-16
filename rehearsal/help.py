@@ -52,6 +52,8 @@ def overview(
     lines.append("二、查询（所有成员）")
     lines.append(f"{prefix}排练列表        查看本剧组未来排练")
     lines.append(f"{prefix}排练列表 本周   查看本周排练")
+    lines.append(f"{prefix}排练列表 剧组名 查看指定剧组（私聊多剧组时常用）")
+    lines.append(f"{prefix}排练列表 剧组名 本周 指定剧组并筛选本周")
     lines.append(f"{prefix}排练历史        查看历史排练")
     lines.append(f"{prefix}排练详情 3      查看编号 3 的详情")
     lines.append(f"{prefix}我的排练        私聊查询本人跨剧组安排")
@@ -134,10 +136,16 @@ def _query(prefix: str) -> str:
 {prefix}排练列表          未来排练
 {prefix}排练列表 本周     本周（周一至周日）
 {prefix}排练列表 下周     下周
+{prefix}排练列表 剧组名   指定剧组（私聊多剧组时常用）
+{prefix}排练列表 剧组名 本周  指定剧组并筛选时间范围
 {prefix}排练历史          已结束的排练
+{prefix}排练历史 剧组名 5 指定剧组并查看最近 5 条
 {prefix}排练详情 3        编号 3 的完整通知
 {prefix}我的排练          私聊查询本人多个剧组的安排
 {prefix}我的排练 今天 / 本周 / 历史
+
+说明：`本周`、`下周`、`未来`、`全部`、`历史` 和纯数字优先按时间范围 / 数量解释；
+与这些词同名的剧组请用 `剧组=名称` 指定。
 
 演员可以查看本剧组所有通知；私聊查询只返回本人相关安排。"""
 

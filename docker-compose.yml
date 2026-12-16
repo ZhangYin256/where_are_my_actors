@@ -9,6 +9,8 @@ services:
       - TZ=Asia/Shanghai
       - NAPCAT_UID=${NAPCAT_UID:-1000}
       - NAPCAT_GID=${NAPCAT_GID:-1000}
+      # 机器人 QQ 号：重启后自动快速登录
+      - ACCOUNT=197709690
     ports:
       # NapCat WebUI（首次扫码登录、配置 OneBot 网络）
       - "6099:6099"

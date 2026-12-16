@@ -54,7 +54,7 @@ rehearsal/                 核心库（不依赖 NoneBot）
 └── simulator.py           离线模拟器
 
 plugins/rehearsal_bot/     NoneBot2 适配层（事件 → 核心 → 发送）
-tests/                     pytest（227 个）
+tests/                     pytest（233 个）
 scripts/                   备份 / 健康检查 / 演示生成
 docs/                      文档
 ```

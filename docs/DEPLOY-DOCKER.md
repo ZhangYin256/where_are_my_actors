@@ -91,6 +91,36 @@ docker compose logs -f napcat
    - 若端口被占用，修改 `docker-compose.yml` 中的 `6099:6099` 映射。
 3. 登录成功后，QQ 会话保存在 `deploy/napcat/qq/`，后续重启一般无需再次扫码。
 
+### 配置重启自动快速登录（推荐）
+
+首次扫码成功后，建议在 `docker-compose.yml` 的 `napcat.environment` 中指定机器人 QQ 号，容器重启或宿主机重新开机后会尝试用已保存的会话自动快速登录：
+
+```yaml
+  napcat:
+    environment:
+      - TZ=Asia/Shanghai
+      - NAPCAT_UID=${NAPCAT_UID:-1000}
+      - NAPCAT_GID=${NAPCAT_GID:-1000}
+      - ACCOUNT=123456789  # 改成你的机器人 QQ 号
+```
+
+修改后重新创建 NapCat 容器：
+
+```bash
+docker compose up -d napcat
+docker compose logs --tail=100 napcat
+```
+
+日志中应出现「正在快速登录 <机器人QQ>」并连接成功；机器人日志随后出现 `QQ 账号已连接`。
+
+注意事项：
+
+- `ACCOUNT` 只指定 QQ 号，不需要、也不建议填写密码；
+- 不要删除 `deploy/napcat/qq/`，里面是自动快速登录依赖的登录会话；
+- 如果 QQ 侧要求重新验证、会话过期或触发风控，NapCat 会自动回退到二维码登录，此时仍需要打开 WebUI 扫码一次；
+- 如需密码回退登录，可额外使用 `NAPCAT_QUICK_PASSWORD`（或 32 位 MD5 的 `NAPCAT_QUICK_PASSWORD_MD5`），但密码可能涉及安全与验证码/新设备校验，通常不推荐；
+- 自动快速登录配置在 `docker-compose.yml` 中，和 `.env` 中的管理员 QQ 无关。
+
 ### 配置 OneBot WebSocket 服务
 
 在 NapCat WebUI 中进入「网络配置」→ 新建 / 编辑 **WebSocket 服务器**（正向 WS）：
@@ -158,6 +188,29 @@ docker compose exec -T bot python scripts/healthcheck.py
 - 提醒循环心跳在 180 秒内更新。
 
 > 启动后前 60 秒处于 `starting` 状态属于正常（`start-period`）。
+
+### 开机自启与重启恢复
+
+推荐按以下方式配置，使宿主机重启或重新开机后服务自动恢复：
+
+1. **容器自动重启**：`docker-compose.yml` 中 `napcat` 和 `bot` 均已配置 `restart: unless-stopped`，Docker 引擎启动后会自动拉起容器；
+2. **Docker 引擎自启**：
+   - Windows / macOS：在 Docker Desktop 设置中勾选 **Start Docker Desktop when you sign in**（登录 Windows 后自启）；
+   - Linux：`sudo systemctl enable --now docker`；
+   - Docker Desktop 依赖用户桌面会话：Windows 若重启后停在登录界面、无人登录，容器不会启动；无人值守场景需配置系统自动登录，或改用 Linux/Windows 服务方式运行 Docker Engine；
+3. **NapCat 自动快速登录**：按第 4 节配置 `ACCOUNT=<机器人QQ>`，并保留 `deploy/napcat/qq/` 会话目录；
+4. **可选兜底**：如果不希望在手工 `docker compose stop` 后重启仍自动拉起，可保持默认 `unless-stopped`；如果希望无论之前是否手工停止都自动启动，可将 `restart` 改为 `always`。也可添加登录时任务计划 / systemd 单元执行 `docker compose up -d` 作为兜底。
+
+重启后验证：
+
+```bash
+docker compose ps
+docker compose logs --tail=100 napcat   # 快速登录成功、WebSocket 3001 启动
+docker compose logs --tail=100 bot      # QQ 账号已连接
+docker compose exec -T bot python scripts/healthcheck.py
+```
+
+说明：重启期间已错过的提醒超过宽限时间（默认 90 秒）不会补发；需要时可由管理员使用 `#排练重发 N` 重建提醒任务。
 
 ---
 

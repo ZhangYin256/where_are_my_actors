@@ -114,6 +114,18 @@ _MANAGE_COMMANDS = {
 _TROUPE_ARG_RE = re.compile(r"(?:^|\s)剧组\s*[=:：]\s*(?P<name>[^\s]+)")
 _INIT_GROUP_RE = re.compile(r"(?:群号|群|QQ群|qq群)\s*[=:：]\s*(?P<gid>\d{5,12})")
 
+# 列表命令中优先按时间范围 / 数量解释的参数；与这些词同名或纯数字的剧组需用 剧组= 指定
+_LIST_SCOPE_WORDS = frozenset({"未来", "本周", "下周", "全部", "历史"})
+_LIST_TIME_WORDS = frozenset(
+    {
+        "今天", "今日", "明天", "明日", "后天", "大后天", "昨天",
+        "今年", "明年", "本月", "上月", "上周", "这周", "下下周",
+        "周一", "周二", "周三", "周四", "周五", "周六", "周日", "周天",
+        "星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日", "星期天",
+        "礼拜一", "礼拜二", "礼拜三", "礼拜四", "礼拜五", "礼拜六", "礼拜日", "礼拜天",
+    }
+)
+
 _CONFIG_ALIASES = {
     "默认提醒": "default_remind",
     "提醒默认": "default_remind",
@@ -358,6 +370,9 @@ class RehearsalService:
         if cmd in CONFIRM_KINDS or cmd in CANCEL_KINDS:
             return await self._cmd_pending(ctx, cmd, rest)
 
+        if cmd in ("排练列表", "排练历史"):
+            return await self._cmd_list_command(ctx, rest, history=cmd == "排练历史")
+
         troupe, rest = self._resolve_troupe(
             ctx, rest, manage_only=cmd in _MANAGE_COMMANDS
         )
@@ -383,8 +398,6 @@ class RehearsalService:
             return await self._cmd_publish(ctx, troupe, rest)
         if cmd == "解析公告":
             return await self._cmd_parse_announcement(ctx, troupe, rest)
-        if cmd in ("排练列表", "排练历史"):
-            return await self._cmd_list(ctx, troupe, rest, history=cmd == "排练历史")
         if cmd == "排练详情":
             return await self._cmd_detail(ctx, troupe, rest)
         if cmd == "排练修改":
@@ -2253,6 +2266,74 @@ class RehearsalService:
         end_local = start_local + timedelta(days=7)
         return start_local.astimezone(UTC), end_local.astimezone(UTC)
 
+    @staticmethod
+    def _is_reserved_list_token(token: str) -> bool:
+        return (
+            token.isdigit()
+            or token in _LIST_SCOPE_WORDS
+            or token in _LIST_TIME_WORDS
+        )
+
+    def _extract_bare_private_troupe(
+        self, ctx: CommandContext, text: str
+    ) -> tuple[Troupe | None, str]:
+        candidates = self._candidate_troupes(ctx.qq)
+        tokens = text.split()
+        matched: list[tuple[int, str, list[Troupe]]] = []
+        for index, token in enumerate(tokens):
+            if self._is_reserved_list_token(token):
+                continue
+            same_name = [troupe for troupe in candidates if troupe.name == token]
+            if same_name:
+                matched.append((index, token, same_name))
+        if not matched:
+            return None, text.strip()
+        names = {token for _, token, _ in matched}
+        if len(names) > 1:
+            raise UserError("一次只能查询一个剧组，请只保留一个剧组名。")
+        index, token, same_name = matched[0]
+        if len(matched) > 1:
+            raise UserError(f"剧组名「{token}」重复出现，请只写一次。")
+        if len(same_name) > 1:
+            raise UserError(f"存在多个名为「{token}」的剧组，请用 剧组=名称 指定。")
+        tokens.pop(index)
+        return same_name[0], " ".join(tokens)
+
+    @staticmethod
+    def _strip_group_troupe_name(troupe: Troupe, text: str) -> str:
+        tokens = text.split()
+        if (
+            not RehearsalService._is_reserved_list_token(troupe.name)
+            and troupe.name in tokens
+        ):
+            tokens.remove(troupe.name)
+        return " ".join(tokens)
+
+    async def _cmd_list_command(
+        self, ctx: CommandContext, rest: str, *, history: bool
+    ) -> list[Reply]:
+        text = (rest or "").strip()
+        cmd = "排练历史" if history else "排练列表"
+        explicit_name, _ = self._extract_troupe_arg(text)
+        if explicit_name is not None:
+            troupe, remaining = self._resolve_troupe(ctx, text)
+        elif ctx.scope == "group":
+            troupe = self.repo.get_troupe_by_group(ctx.group_id or "")
+            if troupe is None:
+                raise NotFound(
+                    f"本群尚未绑定剧组。管理员可发送：{self.prefix}初始化剧组 剧组名称"
+                )
+            remaining = self._strip_group_troupe_name(troupe, text)
+        else:
+            selected, remaining_text = self._extract_bare_private_troupe(ctx, text)
+            if selected is not None:
+                troupe, remaining = selected, remaining_text
+            else:
+                troupe, remaining = self._resolve_troupe(ctx, text)
+        self._sync_sender_role(troupe, ctx)
+        self._check_active(troupe, cmd)
+        return await self._cmd_list(ctx, troupe, remaining, history=history)
+
     async def _cmd_list(
         self, ctx: CommandContext, troupe: Troupe, rest: str, *, history: bool
     ) -> list[Reply]:
@@ -2314,7 +2395,8 @@ class RehearsalService:
             label = "历史排练"
         else:
             raise UserError(
-                f"无法识别的范围：{text}\n可用：本周、下周、未来、全部、历史"
+                f"无法识别的范围：{text}\n可用：本周、下周、未来、全部、历史\n"
+                f"也可以先写剧组名，例如：{self.prefix}排练列表 剧组名 本周"
             )
         return [self._reply(ctx, list_message(troupe, rows, now, label=label))]
 
